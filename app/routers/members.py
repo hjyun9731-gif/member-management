@@ -466,10 +466,24 @@ async def update_member(mid: int, data: dict, db: Session = Depends(get_db),
         else:
             new_cert_clean = raw_cert
     if new_cert is not None and new_cert_clean and new_cert_clean != (crud.normalize_certificate_number(old_cert_before) or old_cert_before):
+        linked = db.query(crud.models.Candidate).filter(
+            crud.models.Candidate.member_id == mid
+        ).all()
+        matched = [
+            c for c in linked
+            if getattr(c, "deleted_at", None) is None
+            and crud.normalize_certificate_number(c.certificate_number or "") == new_cert_clean
+            and (c.name or "").strip() == str(data.get("name") or m.name or "").strip()
+            and (c.vehicle_number or "").strip() == str(data.get("vehicle_number") or m.vehicle_number or "").strip()
+        ]
+        self_candidate_id = matched[0].id if len(matched) == 1 else None
         usage = crud._scan_certificate_number_usage(db, new_cert_clean)
         if usage:
             tname, lid, uname, uvehicle = usage
-            same_target = (tname == "license_holders" and lid == mid)
+            same_target = (
+                (tname == "license_holders" and lid == mid)
+                or (tname == "candidates" and self_candidate_id is not None and lid == self_candidate_id)
+            )
             if not same_target:
                 raise HTTPException(
                     400,
@@ -478,7 +492,7 @@ async def update_member(mid: int, data: dict, db: Session = Depends(get_db),
                 )
         # 5개 저장소 전체 확인 + 번호 잠금(저장까지 유지). 위 검사가 못 보는 폐업/양도양수/발급대장도 본다.
         guard_certificate_number(
-            db, new_cert_clean, member_id=mid, candidate_id=getattr(m, "candidate_id", None),
+            db, new_cert_clean, member_id=mid, candidate_id=self_candidate_id or getattr(m, "candidate_id", None),
             name=str(data.get("name") or m.name or ""),
             vehicle_number=str(data.get("vehicle_number") or m.vehicle_number or ""))
 
