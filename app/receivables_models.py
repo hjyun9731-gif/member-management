@@ -49,6 +49,23 @@ class ReceivablePayment(Base):
     cancelled_by = Column(String(100), nullable=True)
 
 
+class ReceivablePaymentReversal(Base):
+    """수납 취소(역분개) 감사 이력.
+
+    원 수납행은 삭제하지 않고 ``cancelled_at``으로 효력만 중지한다. 이 테이블은
+    누가, 언제, 어떤 사유로 얼마를 취소했는지 별도 행으로 영구 보존한다.
+    payment_id UNIQUE 제약으로 같은 수납의 중복 역분개를 DB에서도 차단한다.
+    """
+    __tablename__ = "receivable_payment_reversals"
+    id = Column(Integer, primary_key=True, index=True)
+    payment_id = Column(Integer, unique=True, index=True, nullable=False)
+    member_id = Column(Integer, index=True, nullable=False)
+    amount = Column(Integer, nullable=False)
+    reason = Column(Text, nullable=False)
+    created_by = Column(String(100), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class ReceivableContactLog(Base):
     __tablename__ = "receivable_contact_logs"
     id = Column(Integer, primary_key=True, index=True)

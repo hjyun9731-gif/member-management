@@ -36,6 +36,7 @@ from app.receivables_models import (
     ReceivableCharge,
     ReceivableContactLog,
     ReceivablePayment,
+    ReceivablePaymentReversal,
     ReceivableProfile,
     ReceivableSystemState,
     ReceivableAdjustment,
@@ -109,6 +110,7 @@ def _ensure_receivables_schema_ready() -> None:
             ReceivableProfile.__table__,
             ReceivableCharge.__table__,
             ReceivablePayment.__table__,
+            ReceivablePaymentReversal.__table__,
             ReceivableContactLog.__table__,
             ReceivableSystemState.__table__,
             ReceivableImportBatch.__table__,
@@ -177,6 +179,10 @@ class PaymentIn(BaseModel):
     amount: int = Field(gt=0)
     method: Optional[str] = None
     memo: Optional[str] = None
+
+
+class PaymentReversalIn(BaseModel):
+    reason: str = Field(min_length=2, max_length=500)
 
 
 class ContactIn(BaseModel):
@@ -2085,8 +2091,12 @@ def _monthly_billing_worker():
                 _ensure_db_ledger_ready_cached(db, force=True)
                 first_pass = False
             created = _sync_missing_profiles_fast(db, limit=100, allow_legacy_seed=True)
+            # 회원관리에서 가입일자·자격증명 발급일 등이 바뀐 경우 비수동 계정의
+            # 계정구분/첫 부과일을 자동으로 맞춘다. 수동 지정 계정은 보존한다.
+            repaired = _repair_account_types(db)
+            fee_fixed = _repair_profile_fee_rules(db)
             _ensure_current_month_billing(db)
-            if created:
+            if created or repaired or fee_fixed:
                 _sync_charges(db)
         except Exception as exc:
             print(f"[receivables monthly scheduler] {type(exc).__name__}: {exc}")
@@ -2101,13 +2111,15 @@ def _monthly_billing_worker():
 
 @router.on_event("startup")
 def _start_monthly_billing_scheduler():
-    """백그라운드 동기화는 기본적으로 켜지 않는다(환경변수 RECEIVABLES_BACKGROUND_SYNC=1 로 명시적으로 켠다).
+    """월 자동부과 worker를 시작한다.
 
-    기본값에서는 서버 시작·조회가 DB를 바꾸지 않으며, 월 부과·프로필 생성은 관리자 '원장 동기화'로 실행한다.
+    운영 기본값은 ON이다. 매월 KST 월 변경을 15분 이내 감지해 부과하며
+    UNIQUE(member_id, billing_month)와 월 marker가 중복부과를 이중 차단한다.
+    긴급 점검 때만 RECEIVABLES_BACKGROUND_SYNC=0으로 명시적으로 끌 수 있다.
     """
     global _monthly_scheduler_started
     if not _background_sync_enabled():
-        print("[receivables] 백그라운드 동기화 꺼짐(RECEIVABLES_BACKGROUND_SYNC 미설정) — 관리자 '원장 동기화'로 실행")
+        print("[receivables] 월 자동부과 꺼짐(RECEIVABLES_BACKGROUND_SYNC=0) — 관리자 '원장 동기화'로 실행")
         return
     with _monthly_scheduler_lock:
         if _monthly_scheduler_started:
@@ -2513,7 +2525,9 @@ def meta(
 
 
 def _background_sync_enabled() -> bool:
-    return str(os.getenv("RECEIVABLES_BACKGROUND_SYNC", "")).strip().lower() in ("1", "true", "yes", "on")
+    # 자동부과는 기본 ON. 명시적인 0/false/no/off만 비활성화한다.
+    raw = str(os.getenv("RECEIVABLES_BACKGROUND_SYNC", "")).strip().lower()
+    return raw not in ("0", "false", "no", "off")
 
 
 def _sync_status(db: Session) -> dict:
@@ -4056,6 +4070,24 @@ def _member_match_maps(db: Session):
         add(mgmts, _norm(getattr(m, "management_number", "")), m)
         add(mobiles, _digits(getattr(m, "mobile", "")), m)
 
+    # 차량번호 변경 전 번호로 입금자료가 들어오는 경우도 같은 member_id에 연결한다.
+    # 현재 다른 회원이 그 번호를 사용 중이면 후보가 2명 이상이 되어 _unique_member가
+    # 자동매칭을 거부하므로, 재사용 번호를 엉뚱한 회원에게 붙이지 않는다.
+    member_by_id = {m.id: m for m in members}
+    old_vehicle_rows = (
+        db.query(models.MemberEditLog.member_id, models.MemberEditLog.old_value)
+        .filter(
+            models.MemberEditLog.field_name == "vehicle_number",
+            models.MemberEditLog.old_value.isnot(None),
+            models.MemberEditLog.old_value != "",
+        )
+        .all()
+    )
+    for member_id, old_vehicle in old_vehicle_rows:
+        member = member_by_id.get(int(member_id)) if member_id is not None else None
+        if member is not None:
+            add(vehicles, _norm(old_vehicle), member)
+
     aliases = {}
     hist = (
         db.query(ReceivableImportRow.payer_name, ReceivableImportRow.matched_member_id)
@@ -4070,7 +4102,7 @@ def _member_match_maps(db: Session):
     for key, mids in temp.items():
         if len(mids) == 1:
             aliases[key] = next(iter(mids))
-    by_id = {m.id: m for m in members}
+    by_id = member_by_id
     return by_id, vehicles, names, mgmts, mobiles, aliases
 
 
@@ -4818,7 +4850,7 @@ def export_receivables_excel(
 @router.get("/api/receivables/members/{member_id}")
 def member_detail(
     member_id: int,
-    year: int = 2026,
+    year: Optional[int] = Query(None, ge=2000, le=2100, description="조회 연도. 생략하면 현재 연도(KST)."),
     closure_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
@@ -4830,6 +4862,8 @@ def member_detail(
     # 전체 재대조·월 자동부과는 배포 후 1회 + 15분 주기 백그라운드 워커
     # (_schedule_background_sync → _monthly_billing_worker)에서만 수행한다.
     _ensure_receivables_read_ready(db)
+    if year is None:
+        year = datetime.now(KST).date().year
     member = db.query(models.LicenseHolder).filter(models.LicenseHolder.id == member_id).first()
     if not member:
         raise HTTPException(404, "회원을 찾을 수 없습니다.")
@@ -5038,9 +5072,10 @@ def member_detail(
 
     # 상세의 "추가 입금·금액수정" 이력에도 snapshot에 이미 흡수된 과거 DB 수납을
     # 다시 노출하지 않는다. 원본 legacy 월별 입금은 위 월별 장부의 legacy_payment로 표시된다.
+    # 취소된 수납도 감사이력으로 보여준다. 잔액 계산에서는 위의 모든 집계가
+    # cancelled_at IS NULL 조건을 계속 사용하므로 취소액이 다시 차감되지는 않는다.
     payments_query = db.query(ReceivablePayment).filter(
         ReceivablePayment.member_id == member_id,
-        ReceivablePayment.cancelled_at.is_(None),
     )
     if profile.legacy_source_row is not None:
         cutoff = _legacy_snapshot_cutoff_at()
@@ -5054,6 +5089,16 @@ def member_detail(
         .limit(100)
         .all()
     )
+    payment_ids = [int(p.id) for p in payments]
+    reversal_by_payment = {
+        int(r.payment_id): r
+        for r in (
+            db.query(ReceivablePaymentReversal)
+            .filter(ReceivablePaymentReversal.payment_id.in_(payment_ids))
+            .all()
+            if payment_ids else []
+        )
+    }
     contacts = (
         db.query(ReceivableContactLog)
         .filter(ReceivableContactLog.member_id == member_id)
@@ -5112,6 +5157,20 @@ def member_detail(
                 "created_by": p.created_by or "",
                 "is_balance_edit": (p.method or "").strip() == "잔액수정",
                 "balance_effect": -int(p.amount or 0) if (p.method or "").strip() == "잔액수정" else None,
+                "cancelled": p.cancelled_at is not None,
+                "cancelled_at": p.cancelled_at.isoformat() if p.cancelled_at else "",
+                "cancelled_by": p.cancelled_by or "",
+                "reversal": (
+                    {
+                        "id": reversal_by_payment[p.id].id,
+                        "amount": int(reversal_by_payment[p.id].amount or 0),
+                        "reason": reversal_by_payment[p.id].reason or "",
+                        "created_by": reversal_by_payment[p.id].created_by or "",
+                        "created_at": reversal_by_payment[p.id].created_at.isoformat()
+                        if reversal_by_payment[p.id].created_at else "",
+                    }
+                    if p.id in reversal_by_payment else None
+                ),
             }
             for p in payments
         ],
@@ -5173,21 +5232,72 @@ def add_payment(
     return {"ok": True, "payment_id": row.id}
 
 
-@router.delete("/api/receivables/payments/{payment_id}")
+def _reverse_payment(db: Session, payment_id: int, actor: str, reason: str) -> dict:
+    """원 수납을 보존한 채 효력을 취소하고, 별도 역분개 감사행을 남긴다."""
+    reason = (reason or "").strip()
+    if len(reason) < 2:
+        raise HTTPException(400, "취소 사유를 2자 이상 입력해주세요.")
+    row = db.query(ReceivablePayment).filter(ReceivablePayment.id == payment_id).first()
+    if not row:
+        raise HTTPException(404, "입금내역을 찾을 수 없습니다.")
+    existing = (
+        db.query(ReceivablePaymentReversal)
+        .filter(ReceivablePaymentReversal.payment_id == payment_id)
+        .first()
+    )
+    if row.cancelled_at is not None:
+        return {"ok": True, "payment_id": row.id, "reversal_id": existing.id if existing else None,
+                "already_reversed": True}
+
+    reversal = ReceivablePaymentReversal(
+        payment_id=row.id,
+        member_id=row.member_id,
+        amount=int(row.amount or 0),
+        reason=reason,
+        created_by=actor,
+    )
+    row.cancelled_at = datetime.now(KST)
+    row.cancelled_by = actor
+    db.add(reversal)
+    try:
+        db.commit()
+        db.refresh(reversal)
+    except IntegrityError:
+        # 동시 클릭/두 직원의 동시 요청은 UNIQUE(payment_id)가 한 건만 허용한다.
+        db.rollback()
+        existing = (
+            db.query(ReceivablePaymentReversal)
+            .filter(ReceivablePaymentReversal.payment_id == payment_id)
+            .first()
+        )
+        if existing:
+            return {"ok": True, "payment_id": payment_id, "reversal_id": existing.id, "already_reversed": True}
+        raise
+    return {"ok": True, "payment_id": row.id, "reversal_id": reversal.id, "already_reversed": False}
+
+
+@router.post("/api/receivables/payments/{payment_id}/reversal")
+@staff_write_ok
+def reverse_payment(
+    payment_id: int,
+    payload: PaymentReversalIn,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    _ensure_receivables_read_ready(db)
+    return _reverse_payment(db, payment_id, _user_name(current_user), payload.reason)
+
+
+@router.delete("/api/receivables/payments/{payment_id}", deprecated=True)
 @staff_write_ok
 def cancel_payment(
     payment_id: int,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    row = db.query(ReceivablePayment).filter(ReceivablePayment.id == payment_id).first()
-    if not row:
-        raise HTTPException(404, "입금내역을 찾을 수 없습니다.")
-    if row.cancelled_at is None:
-        row.cancelled_at = datetime.now(KST)
-        row.cancelled_by = _user_name(current_user)
-        db.commit()
-    return {"ok": True}
+    """구버전 화면 호환용. 신규 화면은 사유가 필수인 /reversal API를 사용한다."""
+    _ensure_receivables_read_ready(db)
+    return _reverse_payment(db, payment_id, _user_name(current_user), "구버전 화면에서 수납 취소")
 
 
 @router.patch("/api/receivables/members/{member_id}/balance")

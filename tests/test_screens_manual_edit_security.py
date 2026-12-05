@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app import models, receivable_adjustments as svc
 from app.auth import create_access_token
 from app.database import Base, engine, SessionLocal, get_db
-from app.receivables_models import ReceivableAdjustment, ReceivablePayment, ReceivableProfile
+from app.receivables_models import ReceivableAdjustment, ReceivablePayment, ReceivablePaymentReversal, ReceivableProfile
 from app.routers import receivables as R, receivables_workspace as W, receivables_adjustments as RA
 from app.routers import receivables_reconcile_20261008 as RC, receivables_patch_20261007 as P1, receivables_patch_20261007_v2 as P2
 import test_unissued_adjustments as T      # 같은 가상 회원 데이터 재사용
@@ -120,6 +120,7 @@ def test_edit_endpoint_source_has_no_payment_row():
 # (정상 수납 입력, 수납 취소, 연락기록, 계정 설정, 통장 업로드 미리보기/매칭/반영)
 STAFF_ALLOWED_WRITE_ROUTES = {
     ("POST", "/api/receivables/members/{member_id}/payments"),
+    ("POST", "/api/receivables/payments/{payment_id}/reversal"),
     ("DELETE", "/api/receivables/payments/{payment_id}"),
     ("POST", "/api/receivables/members/{member_id}/contacts"),
     ("PATCH", "/api/receivables/members/{member_id}/account"),
@@ -183,11 +184,40 @@ def test_staff_write_routes_require_login_but_not_admin(db, tokens):
 def test_staff_can_record_normal_payment_and_contact(db, client, tokens):
     """일반 직원 토큰으로 정상 수납 입력·연락기록이 실제로 성공해야 한다."""
     h = tokens["staff"]
+    original_balance = bal(db, 2)
     pay_body = {"payment_date": "2026-10-10", "amount": 30000, "method": "현금", "memo": "직원 테스트 수납"}
     r = client.post("/api/receivables/members/2/payments", json=pay_body, headers=h)
     assert r.status_code == 200, r.text
     payment_id = r.json()["payment_id"]
-    assert client.delete(f"/api/receivables/payments/{payment_id}", headers=h).status_code == 200
+    assert bal(db, 2) == original_balance - 30000
+    reverse = client.post(
+        f"/api/receivables/payments/{payment_id}/reversal",
+        json={"reason": "입금자 착오 입력"},
+        headers=h,
+    )
+    assert reverse.status_code == 200, reverse.text
+    assert reverse.json()["already_reversed"] is False
+    db.expire_all()
+    payment = db.get(ReceivablePayment, payment_id)
+    reversal = db.query(ReceivablePaymentReversal).filter_by(payment_id=payment_id).one()
+    assert payment.cancelled_at is not None and payment.cancelled_by == "staff1"
+    assert reversal.amount == 30000 and reversal.reason == "입금자 착오 입력" and reversal.created_by == "staff1"
+    assert bal(db, 2) == original_balance  # 등록 후 취소되어 원래 잔액으로 복원
+
+    # 중복 요청은 새 역분개 행을 만들지 않는다.
+    again = client.post(
+        f"/api/receivables/payments/{payment_id}/reversal",
+        json={"reason": "중복 클릭"},
+        headers=h,
+    )
+    assert again.status_code == 200 and again.json()["already_reversed"] is True
+    assert db.query(ReceivablePaymentReversal).filter_by(payment_id=payment_id).count() == 1
+
+    # 상세 이력에는 원 수납과 역분개 사유가 함께 남는다.
+    detail = client.get("/api/receivables/members/2?year=2026", headers=h).json()
+    cancelled = next(p for p in detail["payments"] if p["id"] == payment_id)
+    assert cancelled["cancelled"] is True
+    assert cancelled["reversal"]["reason"] == "입금자 착오 입력"
     contact_body = {"contact_date": "2026-10-10", "contact_method": "전화", "status": "연락완료", "memo": "직원 테스트 연락"}
     r = client.post("/api/receivables/members/2/contacts", json=contact_body, headers=h)
     assert r.status_code == 200, r.text
