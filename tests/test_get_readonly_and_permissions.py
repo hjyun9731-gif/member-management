@@ -175,7 +175,7 @@ def test_deny_by_default_for_new_write_routes(db, users):
 
 def test_staff_allowlist_is_exactly_the_approved_routes():
     import inspect
-    approved = {"add_payment", "cancel_payment", "add_contact", "update_account", "preview_payment_import", "match_import_row", "post_payment_import"}
+    approved = {"add_payment", "reverse_payment", "cancel_payment", "add_contact", "update_account", "preview_payment_import", "match_import_row", "post_payment_import"}
     found = {name for name, fn in vars(R).items()
              if inspect.isfunction(fn) and fn.__module__ == R.__name__ and getattr(fn, "_staff_write_ok", False) is True}
     assert found == approved, found ^ approved

@@ -36,6 +36,7 @@ from app.receivables_models import (
     ReceivableCharge,
     ReceivableContactLog,
     ReceivablePayment,
+    ReceivablePaymentReversal,
     ReceivableProfile,
     ReceivableSystemState,
     ReceivableAdjustment,
@@ -109,6 +110,7 @@ def _ensure_receivables_schema_ready() -> None:
             ReceivableProfile.__table__,
             ReceivableCharge.__table__,
             ReceivablePayment.__table__,
+            ReceivablePaymentReversal.__table__,
             ReceivableContactLog.__table__,
             ReceivableSystemState.__table__,
             ReceivableImportBatch.__table__,
@@ -177,6 +179,10 @@ class PaymentIn(BaseModel):
     amount: int = Field(gt=0)
     method: Optional[str] = None
     memo: Optional[str] = None
+
+
+class PaymentReversalIn(BaseModel):
+    reason: str = Field(min_length=2, max_length=500)
 
 
 class ContactIn(BaseModel):
@@ -5040,9 +5046,10 @@ def member_detail(
 
     # 상세의 "추가 입금·금액수정" 이력에도 snapshot에 이미 흡수된 과거 DB 수납을
     # 다시 노출하지 않는다. 원본 legacy 월별 입금은 위 월별 장부의 legacy_payment로 표시된다.
+    # 취소된 수납도 감사이력으로 보여준다. 잔액 계산에서는 위의 모든 집계가
+    # cancelled_at IS NULL 조건을 계속 사용하므로 취소액이 다시 차감되지는 않는다.
     payments_query = db.query(ReceivablePayment).filter(
         ReceivablePayment.member_id == member_id,
-        ReceivablePayment.cancelled_at.is_(None),
     )
     if profile.legacy_source_row is not None:
         cutoff = _legacy_snapshot_cutoff_at()
@@ -5056,6 +5063,16 @@ def member_detail(
         .limit(100)
         .all()
     )
+    payment_ids = [int(p.id) for p in payments]
+    reversal_by_payment = {
+        int(r.payment_id): r
+        for r in (
+            db.query(ReceivablePaymentReversal)
+            .filter(ReceivablePaymentReversal.payment_id.in_(payment_ids))
+            .all()
+            if payment_ids else []
+        )
+    }
     contacts = (
         db.query(ReceivableContactLog)
         .filter(ReceivableContactLog.member_id == member_id)
@@ -5114,6 +5131,20 @@ def member_detail(
                 "created_by": p.created_by or "",
                 "is_balance_edit": (p.method or "").strip() == "잔액수정",
                 "balance_effect": -int(p.amount or 0) if (p.method or "").strip() == "잔액수정" else None,
+                "cancelled": p.cancelled_at is not None,
+                "cancelled_at": p.cancelled_at.isoformat() if p.cancelled_at else "",
+                "cancelled_by": p.cancelled_by or "",
+                "reversal": (
+                    {
+                        "id": reversal_by_payment[p.id].id,
+                        "amount": int(reversal_by_payment[p.id].amount or 0),
+                        "reason": reversal_by_payment[p.id].reason or "",
+                        "created_by": reversal_by_payment[p.id].created_by or "",
+                        "created_at": reversal_by_payment[p.id].created_at.isoformat()
+                        if reversal_by_payment[p.id].created_at else "",
+                    }
+                    if p.id in reversal_by_payment else None
+                ),
             }
             for p in payments
         ],
@@ -5175,21 +5206,72 @@ def add_payment(
     return {"ok": True, "payment_id": row.id}
 
 
-@router.delete("/api/receivables/payments/{payment_id}")
+def _reverse_payment(db: Session, payment_id: int, actor: str, reason: str) -> dict:
+    """원 수납을 보존한 채 효력을 취소하고, 별도 역분개 감사행을 남긴다."""
+    reason = (reason or "").strip()
+    if len(reason) < 2:
+        raise HTTPException(400, "취소 사유를 2자 이상 입력해주세요.")
+    row = db.query(ReceivablePayment).filter(ReceivablePayment.id == payment_id).first()
+    if not row:
+        raise HTTPException(404, "입금내역을 찾을 수 없습니다.")
+    existing = (
+        db.query(ReceivablePaymentReversal)
+        .filter(ReceivablePaymentReversal.payment_id == payment_id)
+        .first()
+    )
+    if row.cancelled_at is not None:
+        return {"ok": True, "payment_id": row.id, "reversal_id": existing.id if existing else None,
+                "already_reversed": True}
+
+    reversal = ReceivablePaymentReversal(
+        payment_id=row.id,
+        member_id=row.member_id,
+        amount=int(row.amount or 0),
+        reason=reason,
+        created_by=actor,
+    )
+    row.cancelled_at = datetime.now(KST)
+    row.cancelled_by = actor
+    db.add(reversal)
+    try:
+        db.commit()
+        db.refresh(reversal)
+    except IntegrityError:
+        # 동시 클릭/두 직원의 동시 요청은 UNIQUE(payment_id)가 한 건만 허용한다.
+        db.rollback()
+        existing = (
+            db.query(ReceivablePaymentReversal)
+            .filter(ReceivablePaymentReversal.payment_id == payment_id)
+            .first()
+        )
+        if existing:
+            return {"ok": True, "payment_id": payment_id, "reversal_id": existing.id, "already_reversed": True}
+        raise
+    return {"ok": True, "payment_id": row.id, "reversal_id": reversal.id, "already_reversed": False}
+
+
+@router.post("/api/receivables/payments/{payment_id}/reversal")
+@staff_write_ok
+def reverse_payment(
+    payment_id: int,
+    payload: PaymentReversalIn,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    _ensure_receivables_read_ready(db)
+    return _reverse_payment(db, payment_id, _user_name(current_user), payload.reason)
+
+
+@router.delete("/api/receivables/payments/{payment_id}", deprecated=True)
 @staff_write_ok
 def cancel_payment(
     payment_id: int,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    row = db.query(ReceivablePayment).filter(ReceivablePayment.id == payment_id).first()
-    if not row:
-        raise HTTPException(404, "입금내역을 찾을 수 없습니다.")
-    if row.cancelled_at is None:
-        row.cancelled_at = datetime.now(KST)
-        row.cancelled_by = _user_name(current_user)
-        db.commit()
-    return {"ok": True}
+    """구버전 화면 호환용. 신규 화면은 사유가 필수인 /reversal API를 사용한다."""
+    _ensure_receivables_read_ready(db)
+    return _reverse_payment(db, payment_id, _user_name(current_user), "구버전 화면에서 수납 취소")
 
 
 @router.patch("/api/receivables/members/{member_id}/balance")

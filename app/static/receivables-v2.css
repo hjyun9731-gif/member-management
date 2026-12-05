@@ -53,6 +53,14 @@ body.rv2 .rv-year-pick{flex-direction:row;align-items:center;gap:6px;font-size:1
 body.rv2 .rv-year-pick select{height:30px;font-size:12.5px;min-width:96px}
 body.rv2 .rv-soon{padding:60px 24px;text-align:center;color:#59616b}
 body.rv2 .rv-soon-note{color:#9a6b3f}
+body.rv2 .payment-history-action{text-align:right}
+body.rv2 .payment-cancel-btn{display:inline-flex;align-items:center;height:25px;margin-top:5px;padding:0 8px;border:1px solid #efc6c6;border-radius:7px;background:#fff7f7;color:#b23a3a;font-size:11.5px;cursor:pointer}
+body.rv2 .payment-cancel-btn:hover{background:#ffeded}
+body.rv2 .payment-cancel-btn:disabled{opacity:.55;cursor:wait}
+body.rv2 .history-item.payment-reversed{background:#fafafa;color:#7b8495}
+body.rv2 .history-item.payment-reversed b{text-decoration:line-through}
+body.rv2 .history-item.payment-reversed em{display:inline-block;margin-left:4px;padding:1px 6px;border-radius:999px;background:#feecec;color:#a63c3c;font-size:11px;font-style:normal;text-decoration:none}
+body.rv2 .history-item.payment-reversed small{display:block;margin-top:4px;color:#a63c3c}
 @media(max-width:1500px){body.rv2 .workspace{grid-template-columns:1fr}body.rv2 .rv-top{flex-direction:column}}
 
 /* ── 기존 receivables.css 의 !important 규칙 덮어쓰기(이 페이지 전용, body.rv2 범위) ── */
