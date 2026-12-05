@@ -4818,7 +4818,7 @@ def export_receivables_excel(
 @router.get("/api/receivables/members/{member_id}")
 def member_detail(
     member_id: int,
-    year: int = 2026,
+    year: Optional[int] = Query(None, ge=2000, le=2100, description="조회 연도. 생략하면 현재 연도(KST)."),
     closure_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
@@ -4830,6 +4830,8 @@ def member_detail(
     # 전체 재대조·월 자동부과는 배포 후 1회 + 15분 주기 백그라운드 워커
     # (_schedule_background_sync → _monthly_billing_worker)에서만 수행한다.
     _ensure_receivables_read_ready(db)
+    if year is None:
+        year = datetime.now(KST).date().year
     member = db.query(models.LicenseHolder).filter(models.LicenseHolder.id == member_id).first()
     if not member:
         raise HTTPException(404, "회원을 찾을 수 없습니다.")

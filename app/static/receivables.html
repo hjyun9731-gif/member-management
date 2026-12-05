@@ -4,45 +4,68 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>수납·미수금 | 회원관리시스템</title>
+  <link rel="icon" href="/static/icons/favicon-32.png" sizes="32x32" />
+  <link rel="stylesheet" href="/static/styles.css?v=20260822pbrange" />
+  <link rel="stylesheet" href="/static/design-dashboard-v19-20260830.css?v=20260830v19" />
   <link rel="stylesheet" href="/static/receivables.css?v=20261008-giro-ui-v5" />
+  <link rel="stylesheet" href="/static/receivables-v2.css?v=20261124-fast-v1" />
 </head>
-<body>
-  <div id="appShell" class="app-shell">
-    <header class="topbar">
-      <div class="brand-wrap">
-        <a class="back-link" href="/">← 전체 회원관리</a>
-        <div class="brand">
-          <div class="brand-mark">₩</div>
-          <div><strong>수납 · 미수금</strong><span>전체회원관리 연동 모듈</span></div>
-        </div>
-      </div>
-      <div class="top-actions">
-        <button id="bulkImportBtn" class="bulk-import-btn" type="button">통장/결제 일괄수납</button>
-        <button id="syncBtn" class="ghost-btn" type="button" title="회원 신규연동·월 자동부과만 확인합니다. Excel 원장은 다시 덮어쓰지 않습니다.">회원/부과 동기화</button>
-        <a class="ghost-btn" href="/receivables/workspace" style="text-decoration:none;display:inline-flex;align-items:center">통합 원장(엑셀형)</a>
-        <button id="logoutBtn" class="ghost-btn" type="button">로그아웃</button>
-      </div>
-    </header>
+<body class="rv2">
+<header class="hdr">
+  <div class="hdr-brand">
+    <span class="hdr-icon">🚛</span>
+    <div>
+      <div class="hdr-title">강원특별자치도개인소형화물협회</div>
+      <div class="hdr-sub">업무관리 시스템</div>
+    </div>
+  </div>
+  <nav class="cat-nav" id="catNav">
+    <a class="cat-btn" href="/">회원관리</a>
+    <a class="cat-btn active" href="/receivables">수납/미수금</a>
+    <a class="cat-btn" href="/">인허가/변경</a>
+    <a class="cat-btn" href="/">보고/집계</a>
+    <a class="cat-btn" href="/">기한관리</a>
+    <a class="cat-btn" href="/">엑셀 업로드</a>
+    <a class="cat-btn" href="/">명단추출</a>
+  </nav>
+  <div class="hdr-right">
+    <span class="hdr-user" id="hUser"></span>
+    <button class="btn-logout" id="logoutBtn" type="button">로그아웃</button>
+  </div>
+</header>
 
-    <nav class="tabs" aria-label="수납 미수금 메뉴">
-      <button class="tab active" data-view="payment">수납처리</button>
-      <button class="tab" data-view="arrears">미수금 대시보드</button>
-      <button class="tab" data-view="closed">폐업관리</button>
-      <button class="tab" data-view="contacts">연락관리</button>
-    </nav>
-    <main class="page">
-      <section class="kpi-grid">
-        <article class="kpi-card"><div class="kpi-icon pink">₩</div><div><span>활성 미수금</span><strong id="kpiActiveTotal">-</strong><small id="kpiActiveCount">-</small></div></article>
-        <article class="kpi-card"><div class="kpi-icon blue">사람</div><div><span>미수 회원</span><strong id="kpiArrearsMembers">-</strong><small>활성회원 기준</small></div></article>
-        <article id="kpiPendingCard" class="kpi-card clickable"><div class="kpi-icon purple">대기</div><div><span>신규 부과대기</span><strong id="kpiPending">-</strong><small>다음 달 1일부터 부과</small></div></article>
-        <article id="kpiPrepaidCard" class="kpi-card clickable"><div class="kpi-icon sky">선납</div><div><span>활성 선납금</span><strong id="kpiPrepaidTotal">-</strong><small id="kpiPrepaidCount">-</small></div></article>
-        <article class="kpi-card"><div class="kpi-icon mint">폐업</div><div><span>폐업 미수금</span><strong id="kpiClosedTotal">-</strong><small id="kpiClosedCount">-</small></div></article>
-        <article class="kpi-card"><div class="kpi-icon yellow">오늘</div><div><span>오늘 수납</span><strong id="kpiTodayPaid">-</strong><small>공용 DB 합계</small></div></article>
-      </section>
+<div class="sub-bar" id="subBar">
+  <button class="sub-tab active" type="button" data-menu="payment">수납·미수금 관리</button>
+  <button class="sub-tab" type="button" data-menu="other">기타수입 관리</button>
+  <button class="sub-tab" type="button" data-menu="income">수입집계</button>
+  <span class="rv-sub-spacer"></span>
+  <button id="bulkImportBtn" class="rv-btn primary" type="button">통장/결제 일괄수납</button>
+  <button id="excelExportBtn" class="rv-btn" type="button">엑셀 다운로드</button>
+  <button id="syncBtn" class="rv-btn" type="button" title="회원 신규연동·월 자동부과 확인(관리자 전용)">회원/부과 동기화</button>
+  <a class="rv-btn" href="/receivables/workspace">통합 원장(엑셀형)</a>
+</div>
 
-      <section id="arrearsDashboard" class="arrears-dashboard hidden" aria-label="미수금 월별 성과 대시보드">
+<main class="page rv-page">
+  <section id="menuPayment">
+    <section class="rv-top">
+      <div class="rv-summary" id="rvSummary">
+        <div class="rv-sum" title="기존 미수금(조정 전)은 DB에 근거 데이터가 없어 확인할 수 없습니다."><span>2026년 기존 미수금</span><strong id="sumLegacy" class="na">확인 불가</strong></div>
+        <div class="rv-sum" title="이월미수금(2026.12. 조정)은 DB에 근거 데이터가 없어 확인할 수 없습니다."><span>2026년 이월미수금</span><strong id="sumCarry" class="na">확인 불가</strong></div>
+        <div class="rv-sum"><span>현재 미수금 <em id="sumAsOf"></em></span><strong id="sumArrears">-</strong><small id="sumArrearsCnt"></small></div>
+        <div class="rv-sum"><span>당월 수납액</span><strong id="sumMonth">-</strong><small id="sumToday"></small></div>
+        <div class="rv-sum"><span>선납금</span><strong id="sumPrepaid">-</strong><small id="sumPrepaidCnt"></small></div>
+      </div>
+      <div class="rv-work" aria-label="업무관리">
+        <button type="button" class="rv-work-card" data-work="pending"><span>신규부과대기</span><strong id="workPending">-</strong></button>
+        <button type="button" class="rv-work-card" data-work="closed"><span>폐업미수금관리</span><strong id="workClosed">-</strong></button>
+        <button type="button" class="rv-work-card" data-work="info"><span>정보확인</span><strong id="workInfo">-</strong></button>
+      </div>
+    </section>
+
+    <details id="rvPerf" class="rv-perf"><summary>월별 성과 보기</summary>
+      <div id="arrearsDashboard" class="arrears-dashboard rv-perf-body" aria-label="미수금 월별 성과">
         <div class="dashboard-head performance-head dashboard-title-row">
-          <div><h2>미수금 월별 성과</h2></div>
+          <div></div>
           <div class="month-compare-controls">
             <label>기준월<select id="compareMonthA"></select></label>
             <span>대비</span>
@@ -114,56 +137,38 @@
             </div>
           </article>
         </section>
-      </section>
+      </div>
+    </details>
 
-      <section id="contactOverview" class="contact-overview hidden" aria-label="연락관리 요약">
-        <div class="contact-overview-head"><div><b>연락관리 현황</b><span>연락 기록이 1건 이상 있는 회원만 아래 목록에 표시됩니다.</span></div><span id="contactOverviewTotal">-</span></div>
-        <div class="contact-overview-grid">
-          <div><span>연락기록 회원</span><strong id="contactTotal">-</strong></div>
-          <div><span>연락완료</span><strong id="contactDone">-</strong></div>
-          <div><span>문자발송</span><strong id="contactSms">-</strong></div>
-          <div><span>재연락 필요</span><strong id="contactRecall">-</strong></div>
-          <div><span>부재</span><strong id="contactAbsent">-</strong></div>
-          <div><span>최근 7일 연락</span><strong id="contactRecent">-</strong></div>
+    <section class="workspace">
+      <article class="panel member-panel">
+        <div class="rv-listhead">
+          <div class="rv-cats" id="catTabs" role="tablist" aria-label="구분">
+            <button type="button" class="rv-cat active" data-cat="all">전체</button>
+            <button type="button" class="rv-cat" data-cat="assoc">협회비</button>
+            <button type="button" class="rv-cat" data-cat="mgmt">관리비</button>
+          </div>
+          <div class="rv-listtitle"><b id="listTitle">수납 대상 회원</b><span id="memberCount" class="count-badge">0명</span><button id="workClear" type="button" class="rv-link hidden">← 전체 목록</button></div>
         </div>
-      </section>
-
-      <div id="arrearsMemberSectionHead" class="performance-section-title arrears-member-section-title hidden"><div><h3>미수회원 조회</h3></div></div>
-
-      <section class="workspace">
-        <article class="panel member-panel">
-          <div class="panel-head">
-            <div class="panel-title-block">
-              <div class="panel-title-row"><h2 id="listTitle">회원 찾기</h2>
-                <div id="closureModeSwitch" class="closure-mode-switch hidden" aria-label="폐업조회 범위">
-                  <button type="button" class="closure-mode-btn active" data-closure-mode="current">현재 폐업자</button>
-                  <button type="button" class="closure-mode-btn" data-closure-mode="history">전체 폐업이력</button>
-                </div>
-              </div>
-              <p id="listSubtitle">신규등록 회원도 자동으로 표시됩니다.</p>
-            </div>
-            <div class="panel-head-actions"><span id="memberCount" class="count-badge">0명</span><button id="excelExportBtn" class="excel-export-btn" type="button">엑셀 다운로드</button></div>
-          </div>
-          <div class="filters">
-            <div class="search-box"><span>⌕</span><input id="searchInput" placeholder="성명 · 차량번호 · 관리번호 · 핸드폰" autocomplete="off" /></div>
-            <select id="regionFilter"><option value="">전체 지역</option></select>
-            <select id="accountFilter"><option value="">전체 계정</option><option>협회비</option><option>관리비</option><option>70세</option></select>
-            <select id="giroFilter" class="giro-filter"><option value="">지로 전체</option><option value="preferred">지로희망만</option></select>
-            <select id="billingFilter"><option value="">부과상태 전체</option><option value="pending">부과대기</option><option value="arrears">미수</option><option value="settled">완납</option><option value="prepaid">선납</option></select>
-            <select id="contactFilter"><option value="">연락 전체</option><option>미연락</option><option>연락완료</option><option>부재</option><option>재연락 필요</option><option>문자발송</option></select>
-          </div>
-          <div class="member-table-wrap">
-            <table class="member-table">
-              <thead id="memberHead"></thead>
-              <tbody id="memberRows"></tbody>
-            </table>
-          </div>
-          <div class="pager"><button id="prevPageBtn" type="button">이전</button><span id="pageInfo">1 / 1</span><button id="nextPageBtn" type="button">다음</button></div>
-        </article>
+        <div class="filters rv-filters">
+          <div class="search-box"><span>⌕</span><input id="searchInput" placeholder="성명 · 차량번호 · 관리번호 · 핸드폰" autocomplete="off" /></div>
+          <select id="regionFilter"><option value="">전체 지역</option></select>
+          <select id="billingFilter"><option value="">납부상태 전체</option><option value="arrears">미수금 있음</option><option value="settled">완납</option><option value="prepaid">선납</option></select>
+          <select id="contactFilter"><option value="">연락 전체</option><option>미연락</option><option>연락완료</option><option>부재</option><option>재연락 필요</option><option>문자발송</option></select>
+          <label class="rv-check"><input id="giroFilter" type="checkbox" /> 지로희망<em id="giroCount"></em></label>
+        </div>
+        <div class="member-table-wrap" id="memberScroll">
+          <table class="member-table">
+            <thead id="memberHead"></thead>
+            <tbody id="memberRows"></tbody>
+          </table>
+        </div>
+        <div class="rv-foot"><span id="listMeta"></span><a class="rv-link" href="/">폐업현황 대장 열기 →</a></div>
+      </article>
 
         <article class="panel detail-panel">
           <div id="emptyState" class="empty-state">
-            <div class="mascot-row"><span class="mascot cat">🐱</span><span class="mascot frog">🐸</span></div>
+            
             <h2>회원을 선택해주세요</h2>
             <p>왼쪽에서 회원을 선택하면 월별 부과·입금·미수금과 회원업무를 한눈에 처리할 수 있습니다.</p>
           </div>
@@ -205,7 +210,7 @@
               </div>
             </div>
 
-            <div class="section-head compact"><div><h3>2026 월별 장부</h3><p>8월까지 기준원장 + 이후 프로그램 수납·부과 <span id="ledgerCarryover"></span></p></div><div class="year-chip">2026</div></div>
+            <div class="section-head compact"><div><h3 id="ledgerTitle">월별 장부</h3><p><span id="ledgerNote"></span> <span id="ledgerCarryover"></span></p></div><label class="rv-year-pick">조회 연도<select id="ledgerYear"></select></label></div>
             <div class="monthly-wrap">
               <table class="monthly-table">
                 <thead><tr><th>월</th><th class="num">월 부과액</th><th class="num">입금액</th><th>입금일</th><th class="num">추가입금</th><th class="num">금액수정</th><th class="num">월말 잔액</th></tr></thead>
@@ -215,7 +220,7 @@
 
             <div class="action-grid">
               <section class="action-card payment-card">
-                <div class="section-head"><div><h3>입금 등록</h3><p>폐업회원도 남은 미수금 수납 가능</p></div><span class="mascot-mini">🐱</span></div>
+                <div class="section-head"><div><h3>입금 등록</h3><p>폐업회원도 남은 미수금 수납 가능</p></div></div>
                 <div class="quick-amounts"><button data-amount="5000">5천</button><button data-amount="10000">1만</button><button data-amount="20000">2만</button><button data-amount="50000">5만</button><button id="fullAmountBtn">전액</button></div>
                 <div class="form-grid three"><label>입금일<input id="paymentDate" type="date" /></label><label>입금액<input id="paymentAmount" type="number" min="1" placeholder="0" /></label><label>입금방법<select id="paymentMethod"><option>계좌이체</option><option>카드</option><option>현금</option><option>기타</option></select></label></div>
                 <label>메모<input id="paymentMemo" placeholder="선택 입력" /></label>
@@ -223,7 +228,7 @@
               </section>
 
               <section class="action-card contact-card">
-                <div class="section-head"><div><h3>연락 기록</h3><p>언제, 누가, 어떻게 연락했는지 보존</p></div><span class="mascot-mini">🐸</span></div>
+                <div class="section-head"><div><h3>연락 기록</h3><p>언제, 누가, 어떻게 연락했는지 보존</p></div></div>
                 <div class="form-grid three"><label>연락일<input id="contactDate" type="date" /></label><label>방법<select id="contactMethod"><option>전화</option><option>문자</option><option>카카오톡</option><option>우편</option><option>기타</option></select></label><label>상태<select id="contactStatus"><option>연락완료</option><option>부재</option><option>재연락 필요</option><option>문자발송</option><option>미연락</option></select></label></div>
                 <label>메모<input id="contactMemo" placeholder="예: 9/2 다시 연락 요청" /></label>
                 <button id="saveContactBtn" class="secondary-btn" type="button">연락 기록 저장</button>
@@ -233,9 +238,13 @@
             <details class="history-box"><summary>프로그램 추가 입금·연락 이력 보기</summary><div class="history-grid"><div><h4>추가 입금</h4><div id="paymentHistory"></div></div><div><h4>연락 이력</h4><div id="contactHistory"></div></div></div></details>
           </div>
         </article>
-      </section>
-    </main>
-  </div>
+
+    </section>
+  </section>
+
+  <section id="menuOther" class="rv-soon hidden"><h2>기타수입 관리</h2><p>가입비 · 특별회비 · 대폐차수수료 · 잡수입과 회원과 연결되지 않은 외부 업체 입금을 등록하는 화면입니다.</p><p class="rv-soon-note">신규 DB 테이블이 필요한 기능이라 승인 후 3단계에서 제공합니다. 현재 협회비·관리비 수납에는 영향이 없습니다.</p></section>
+  <section id="menuIncome" class="rv-soon hidden"><h2>수입집계</h2><p>협회비 · 관리비 · 기타수입 항목별 월별 수입을 집계하는 화면입니다.</p><p class="rv-soon-note">기타수입 데이터와 함께 3단계에서 제공합니다.</p></section>
+</main>
 
   <div id="bulkImportModal" class="bulk-modal hidden" aria-hidden="true">
     <div class="bulk-modal-card">
@@ -351,6 +360,7 @@
   </div>
 
   <div id="toast" class="toast"></div>
-  <script src="/static/receivables.js?v=20261010-dev-safe-v1" defer></script>
+  <script src="/static/receivables.js?v=20261124-fast-v1" defer></script>
+  <script src="/static/receivables-v2.js?v=20261124-fast-v1" defer></script>
 </body>
 </html>
