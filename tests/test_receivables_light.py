@@ -1,5 +1,6 @@
 """경량 목록 API(/api/receivables/light-list, /light-stamp) 테스트 — 가상 데이터, 운영 DB 접속 없음."""
 import os, sys
+from datetime import datetime, timezone
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/mm_light_test.db")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -59,6 +60,33 @@ def test_workbook_balance_used_when_record_exists(db, users, main_client, monkey
     _, by = _items(main_client, users["staff"])
     assert by[11]["balance"] == 100000 - 30000
     assert by[11]["billing_state"] == "미수"
+
+
+def test_member_info_change_keeps_same_ledger_and_refreshes_stamp(db, users, main_client, monkeypatch):
+    """차량번호·성명 등이 바뀌어도 member_id/source_row 기준 원장과 미수금이 유지된다."""
+    member = db.get(models.LicenseHolder, 11)
+    profile = db.query(ReceivableProfile).filter_by(member_id=11).one()
+    profile.legacy_source_row = 777
+    db.commit()
+    monkeypatch.setattr(L, "_rec_index", lambda: {
+        ("source_row", 777): {"source_row": 777, "target_sep_balance": 100000, "carryover": 50000}
+    })
+    stamp_before = main_client.get("/api/receivables/light-stamp", headers=users["staff"]).json()["stamp"]
+
+    member.name = "김종진변경"
+    member.vehicle_number = "강원80배7777"
+    member.region = "원주시"
+    member.mobile = "010-7777-7777"
+    member.updated_at = datetime.now(timezone.utc)
+    db.commit()
+
+    data, by = _items(main_client, users["staff"])
+    assert by[11]["name"] == "김종진변경"
+    assert by[11]["vehicle_number"] == "강원80배7777"
+    assert by[11]["region"] == "원주시"
+    assert by[11]["mobile"] == "010-7777-7777"
+    assert by[11]["balance"] == 70000 and by[11]["carryover"] == 50000
+    assert data["stamp"] != stamp_before
 
 
 def test_get_is_read_only(db, users, main_client):

@@ -2091,8 +2091,12 @@ def _monthly_billing_worker():
                 _ensure_db_ledger_ready_cached(db, force=True)
                 first_pass = False
             created = _sync_missing_profiles_fast(db, limit=100, allow_legacy_seed=True)
+            # 회원관리에서 가입일자·자격증명 발급일 등이 바뀐 경우 비수동 계정의
+            # 계정구분/첫 부과일을 자동으로 맞춘다. 수동 지정 계정은 보존한다.
+            repaired = _repair_account_types(db)
+            fee_fixed = _repair_profile_fee_rules(db)
             _ensure_current_month_billing(db)
-            if created:
+            if created or repaired or fee_fixed:
                 _sync_charges(db)
         except Exception as exc:
             print(f"[receivables monthly scheduler] {type(exc).__name__}: {exc}")
@@ -2107,13 +2111,15 @@ def _monthly_billing_worker():
 
 @router.on_event("startup")
 def _start_monthly_billing_scheduler():
-    """백그라운드 동기화는 기본적으로 켜지 않는다(환경변수 RECEIVABLES_BACKGROUND_SYNC=1 로 명시적으로 켠다).
+    """월 자동부과 worker를 시작한다.
 
-    기본값에서는 서버 시작·조회가 DB를 바꾸지 않으며, 월 부과·프로필 생성은 관리자 '원장 동기화'로 실행한다.
+    운영 기본값은 ON이다. 매월 KST 월 변경을 15분 이내 감지해 부과하며
+    UNIQUE(member_id, billing_month)와 월 marker가 중복부과를 이중 차단한다.
+    긴급 점검 때만 RECEIVABLES_BACKGROUND_SYNC=0으로 명시적으로 끌 수 있다.
     """
     global _monthly_scheduler_started
     if not _background_sync_enabled():
-        print("[receivables] 백그라운드 동기화 꺼짐(RECEIVABLES_BACKGROUND_SYNC 미설정) — 관리자 '원장 동기화'로 실행")
+        print("[receivables] 월 자동부과 꺼짐(RECEIVABLES_BACKGROUND_SYNC=0) — 관리자 '원장 동기화'로 실행")
         return
     with _monthly_scheduler_lock:
         if _monthly_scheduler_started:
@@ -2519,7 +2525,9 @@ def meta(
 
 
 def _background_sync_enabled() -> bool:
-    return str(os.getenv("RECEIVABLES_BACKGROUND_SYNC", "")).strip().lower() in ("1", "true", "yes", "on")
+    # 자동부과는 기본 ON. 명시적인 0/false/no/off만 비활성화한다.
+    raw = str(os.getenv("RECEIVABLES_BACKGROUND_SYNC", "")).strip().lower()
+    return raw not in ("0", "false", "no", "off")
 
 
 def _sync_status(db: Session) -> dict:
@@ -4062,6 +4070,24 @@ def _member_match_maps(db: Session):
         add(mgmts, _norm(getattr(m, "management_number", "")), m)
         add(mobiles, _digits(getattr(m, "mobile", "")), m)
 
+    # 차량번호 변경 전 번호로 입금자료가 들어오는 경우도 같은 member_id에 연결한다.
+    # 현재 다른 회원이 그 번호를 사용 중이면 후보가 2명 이상이 되어 _unique_member가
+    # 자동매칭을 거부하므로, 재사용 번호를 엉뚱한 회원에게 붙이지 않는다.
+    member_by_id = {m.id: m for m in members}
+    old_vehicle_rows = (
+        db.query(models.MemberEditLog.member_id, models.MemberEditLog.old_value)
+        .filter(
+            models.MemberEditLog.field_name == "vehicle_number",
+            models.MemberEditLog.old_value.isnot(None),
+            models.MemberEditLog.old_value != "",
+        )
+        .all()
+    )
+    for member_id, old_vehicle in old_vehicle_rows:
+        member = member_by_id.get(int(member_id)) if member_id is not None else None
+        if member is not None:
+            add(vehicles, _norm(old_vehicle), member)
+
     aliases = {}
     hist = (
         db.query(ReceivableImportRow.payer_name, ReceivableImportRow.matched_member_id)
@@ -4076,7 +4102,7 @@ def _member_match_maps(db: Session):
     for key, mids in temp.items():
         if len(mids) == 1:
             aliases[key] = next(iter(mids))
-    by_id = {m.id: m for m in members}
+    by_id = member_by_id
     return by_id, vehicles, names, mgmts, mobiles, aliases
 
 

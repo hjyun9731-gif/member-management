@@ -65,9 +65,31 @@ def _rec_index() -> Dict[tuple, dict]:
         for group in ("active", "closures"):
             for rec in payload.get(group, []):
                 idx.setdefault((rec["match_name"], rec["match_vehicle"]), rec)
+                # 최초 이관 때 profile에 저장한 source_row는 회원정보가 바뀌어도
+                # 유지되는 안정 식별자다. 차량번호·성명 변경 후에도 기준원장이
+                # 끊기지 않도록 보조키로 함께 색인한다.
+                if rec.get("source_row") is not None:
+                    try:
+                        idx.setdefault(("source_row", int(rec["source_row"])), rec)
+                    except (TypeError, ValueError):
+                        pass
         _rec_cache["mtime"] = mtime
         _rec_cache["index"] = idx
         return idx
+
+
+def _rec_for_member(rec_idx: Dict[tuple, dict], member, profile) -> dict | None:
+    """현재 정보 우선, 최초 이관 source_row 보조로 기준원장을 안정적으로 연결한다."""
+    rec = rec_idx.get((REC._n(member.name), REC._v(member.vehicle_number)))
+    if rec is not None:
+        return rec
+    source_row = getattr(profile, "legacy_source_row", None)
+    if source_row is None:
+        return None
+    try:
+        return rec_idx.get(("source_row", int(source_row)))
+    except (TypeError, ValueError):
+        return None
 
 
 def _grouped_sum(db: Session, model, value_col, *filters) -> Dict[int, int]:
@@ -183,7 +205,7 @@ def light_list(db: Session = Depends(get_db), current_user=Depends(get_current_u
         closure_id, closure_mgmt, closure_date, closure_type, closure_reason,
         transferee, transfer_region, closure_receipt_date,
     ) in rows:
-        rec = rec_idx.get((REC._n(member.name), REC._v(member.vehicle_number)))
+        rec = _rec_for_member(rec_idx, member, profile)
         if rec is not None:
             balance = int(rec.get("target_sep_balance") or 0) + after_charges.get(member.id, 0) - after_pays.get(member.id, 0)
         else:
@@ -267,13 +289,27 @@ def _stamp(db: Session) -> str:
     ).one()
     chg = db.query(func.count(ReceivableCharge.id), func.coalesce(func.max(ReceivableCharge.id), 0)).one()
     con = db.query(func.count(ReceivableContactLog.id), func.coalesce(func.max(ReceivableContactLog.id), 0)).one()
-    mem = db.query(func.count(models.LicenseHolder.id)).filter(models.LicenseHolder.deleted_at.is_(None)).one()
+    mem = db.query(
+        func.count(models.LicenseHolder.id),
+        func.coalesce(func.max(models.LicenseHolder.id), 0),
+        func.max(models.LicenseHolder.updated_at),
+    ).filter(models.LicenseHolder.deleted_at.is_(None)).one()
+    profiles = db.query(
+        func.count(ReceivableProfile.id),
+        func.coalesce(func.max(ReceivableProfile.id), 0),
+        func.max(ReceivableProfile.updated_at),
+    ).one()
     closed = (
         db.query(func.count(models.LicenseHolder.id))
         .filter(models.LicenseHolder.deleted_at.is_(None), models.LicenseHolder.status == "closed")
         .scalar()
     )
-    raw = json.dumps([list(pay), list(chg), list(con), list(mem), int(closed or 0)])
+    raw = json.dumps([
+        list(pay), list(chg), list(con),
+        [int(mem[0] or 0), int(mem[1] or 0), str(mem[2] or "")],
+        [int(profiles[0] or 0), int(profiles[1] or 0), str(profiles[2] or "")],
+        int(closed or 0),
+    ])
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 

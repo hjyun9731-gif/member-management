@@ -87,14 +87,29 @@ def test_detail_get_does_not_create_missing_profile(db, users, main_client):
     assert db.query(ReceivableProfile).filter_by(member_id=99).count() == 0          # 조회로 프로필이 생기지 않는다
 
 
-def test_background_sync_is_off_by_default(monkeypatch):
-    import threading
+def test_monthly_billing_scheduler_is_on_by_default_and_can_be_disabled(monkeypatch):
+    started = []
+
+    class DummyThread:
+        def __init__(self, *args, **kwargs):
+            started.append(kwargs.get("name"))
+            self.daemon = kwargs.get("daemon", False)
+
+        def start(self):
+            started.append("started")
+
     monkeypatch.delenv("RECEIVABLES_BACKGROUND_SYNC", raising=False)
-    assert R._background_sync_enabled() is False
-    monkeypatch.setattr(threading, "Thread", lambda *a, **k: (_ for _ in ()).throw(AssertionError("백그라운드 스레드가 시작됨")))
-    R._start_monthly_billing_scheduler()                       # 기본 꺼짐: 스레드를 만들지 않고 즉시 반환
-    monkeypatch.setenv("RECEIVABLES_BACKGROUND_SYNC", "1")
     assert R._background_sync_enabled() is True
+    monkeypatch.setattr(R, "_monthly_scheduler_started", False)
+    monkeypatch.setattr(R.threading, "Thread", DummyThread)
+    R._start_monthly_billing_scheduler()
+    assert started == ["receivables-monthly-billing", "started"]
+
+    monkeypatch.setenv("RECEIVABLES_BACKGROUND_SYNC", "0")
+    monkeypatch.setattr(R, "_monthly_scheduler_started", False)
+    R._start_monthly_billing_scheduler()
+    assert started == ["receivables-monthly-billing", "started"]
+    assert R._background_sync_enabled() is False
 
 
 # ───────────────────── 명시적 관리자 동기화 ─────────────────────
@@ -106,13 +121,75 @@ def test_explicit_admin_sync(db, users, main_client):
     assert main_client.post("/api/receivables/admin/sync", headers=users["staff"]).status_code == 403
     assert main_client.post("/api/receivables/admin/sync").status_code == 401
     st = main_client.get("/api/receivables/admin/sync-status", headers=users["admin"]).json()
-    assert "profiles_missing" in st and st["background_sync_enabled"] is False
+    assert "profiles_missing" in st and st["background_sync_enabled"] is True
     charges0 = db.query(ReceivableCharge).count()
     r = main_client.post("/api/receivables/admin/sync", headers=users["admin"])
     assert r.status_code == 200, r.text
     db.expire_all()
     assert db.query(ReceivableProfile).filter_by(member_id=99).count() == 1          # 명시적 실행에서만 프로필 생성
     assert db.query(ReceivableCharge).count() >= charges0                            # 과거 부과를 삭제하지 않는다
+
+
+def test_monthly_auto_charge_creates_once_per_member_and_month(db):
+    """협회비/관리비를 당월 1회만 만들고 재실행해도 중복 부과하지 않는다."""
+    today = R.datetime.now(R.KST).date()
+    month = today.strftime("%Y-%m")
+    first = today.replace(day=1).isoformat()
+    db.add_all([
+        models.LicenseHolder(id=97, name="자동협회비", vehicle_number="강원80자0097", status="active",
+                             membership_date="2026-01-01"),
+        ReceivableProfile(member_id=97, account_type="협회비", unit_fee=10000, vehicle_count=1,
+                          first_charge_date=first, legacy_balance=0, legacy_months=[], receivable_active=1),
+        models.LicenseHolder(id=98, name="자동관리비", vehicle_number="강원80배0098", status="active",
+                             certificate_issue_date="2026-01-01", certificate_number="26-98"),
+        ReceivableProfile(member_id=98, account_type="관리비", unit_fee=5000, vehicle_count=1,
+                          first_charge_date=first, legacy_balance=0, legacy_months=[], receivable_active=1),
+    ])
+    db.commit()
+
+    R._sync_charges(db)
+    first_rows = db.query(ReceivableCharge).filter(
+        ReceivableCharge.member_id.in_([97, 98]), ReceivableCharge.billing_month == month
+    ).order_by(ReceivableCharge.member_id).all()
+    assert [(r.member_id, r.amount, r.account_type) for r in first_rows] == [
+        (97, 10000, "협회비"), (98, 5000, "관리비")
+    ]
+
+    R._sync_charges(db)
+    assert db.query(ReceivableCharge).filter(
+        ReceivableCharge.member_id.in_([97, 98]), ReceivableCharge.billing_month == month
+    ).count() == 2
+
+
+def test_old_vehicle_number_still_matches_same_member_after_change(db):
+    """차량번호 변경 뒤 구번호로 들어온 입금자료도 변경이력을 통해 같은 회원 후보가 된다."""
+    member = db.get(models.LicenseHolder, 2)
+    old_vehicle = member.vehicle_number
+    member.vehicle_number = "강원80배7777"
+    db.add(models.MemberEditLog(
+        member_id=member.id,
+        vehicle_number=member.vehicle_number,
+        name=member.name,
+        field_name="vehicle_number",
+        old_value=old_vehicle,
+        new_value=member.vehicle_number,
+        created_by="staff1",
+    ))
+    db.commit()
+
+    maps = R._member_match_maps(db)
+    matched, reason, confident = R._match_import_v2({
+        "payer_kind": "person",
+        "payer_name": member.name,
+        "payer_raw": member.name,
+        "payer_last4": "",
+        "payer_plate": "",
+        "management_number": "",
+        "vehicle_number": old_vehicle,
+        "mobile": "",
+    }, maps)
+    assert matched is not None and matched.id == member.id
+    assert confident is True and reason == "차량번호 정확일치"
 
 
 # ───────────────────── ② 로그인·직원 수납·관리자 정정 ─────────────────────
