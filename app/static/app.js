@@ -1409,16 +1409,19 @@ async function renderMember(category){
     {label:'차종'},{label:'유종'},{label:'주소'},{label:'관리',noSort:true}
   ];
 
+  const tw=document.getElementById(`${key}Tbl`);
+  let searchRequest=0;
   const doSearch=async(pg=1)=>{
+    const request=++searchRequest;
     const rawSort = document.getElementById(`${key}SortF`)?.value || 'default';
     // 이전 캐시에서 'desc'/'asc' 값이 남아있으면 'default'로 변환
     const member_sort_val = (rawSort==='desc'||rawSort==='asc') ? 'default' : rawSort;
     ST.fl[key]={category,region:document.getElementById(`${key}RegF`).value,membership_status:document.getElementById(`${key}MemF`).value,member_sort:member_sort_val,search:document.getElementById(`${key}Srch`).value.trim()};
     const params={...ST.fl[key]};
     const q=new URLSearchParams({page:pg,limit:50,...Object.fromEntries(Object.entries(params).filter(([,v])=>v))});
-    const d=await api('GET',`/api/members?${q}`).catch(()=>null);if(!d)return;
+    const d=await api('GET',`/api/members?${q}`).catch(()=>null);
+    if(!d||!tw.isConnected||request!==searchRequest)return;
     _sts('mCnt',`${d.total.toLocaleString()}건`);
-    const tw=document.getElementById(`${key}Tbl`);if(!tw)return;
     if(!d.items.length){tw.innerHTML=`<div class="empty-box"><div class="empty-ico">${category==='개인'?'👤':'🚚'}</div><p class="empty-txt">데이터가 없습니다.</p></div>`;return;}
     tw.innerHTML=`<div class="tbl-wrap"><table>
       <thead><tr>${plainHeaders(hdrs)}</tr></thead>
@@ -1427,7 +1430,7 @@ async function renderMember(category){
         <td>${fv(r.region)}</td>
         <td><a class="tbl-link" onclick="viewMember(${r.id});return false">${fv(r.vehicle_number)}</a></td>
         <td>
-          <span class="pin-btn${r.pinned?' pinned':''}" title="${r.pinned?e_(r.memo||'고정된 회원 (클릭하여 해제)'):'클릭하여 고정'}" onclick="event.stopPropagation();togglePin(${r.id},this)">📌</span>
+          <span class="pin-btn${r.pinned?' pinned':''}" title="${r.pinned?e_(r.memo||'고정된 회원 (클릭하여 해제)'):'클릭하여 고정'}" data-pin-id="${r.id}">📌</span>
           <a class="tbl-link" onclick="viewMember(${r.id});return false">${fv(r.name)}</a>
         </td>
         <td style="font-size:11px">${fv(r.resident_number)}</td>
@@ -1447,6 +1450,12 @@ async function renderMember(category){
         </td></tr>`).join('')}</tbody>
     </table></div>${pgn(d,doSearch)}`;
     bindPgn(`${key}Tbl`,doSearch);
+    tw.querySelectorAll('[data-pin-id]').forEach(el=>{
+      el.onclick=async event=>{
+        event.stopPropagation();
+        if(await togglePin(Number(el.dataset.pinId),el)&&tw.isConnected)await doSearch(1);
+      };
+    });
   };
   document.getElementById(`${key}SrchBtn`).onclick=()=>doSearch(1);
   document.getElementById(`${key}Srch`).onkeydown=e=>{if(e.key==='Enter')doSearch(1);};
@@ -1459,14 +1468,18 @@ async function renderMember(category){
   await doSearch(1);
 }
 
-window.togglePin=async(id,el)=>{
+async function togglePin(id,el){
+  if(el.dataset.saving)return false;
+  el.dataset.saving='1';
   const wasPinned=el.classList.contains('pinned');
   const next=!wasPinned;
   el.classList.toggle('pinned',next); // 즉시 반영 (낙관적 업데이트)
   const ok=await api('PATCH',`/api/members/${id}/pin`,{pinned:next}).catch(()=>null);
-  if(!ok){el.classList.toggle('pinned',wasPinned);toast('고정 상태 변경 실패','err');return;}
+  delete el.dataset.saving;
+  if(!ok){el.classList.toggle('pinned',wasPinned);toast('고정 상태 변경 실패','err');return false;}
   el.title=next?'클릭하여 해제':'클릭하여 고정';
-};
+  return true;
+}
 
 window.editMember=async(id,defaultCat='개인')=>{
   let r={management_number:'',region:'',vehicle_number:'',name:'',company_name:'',
