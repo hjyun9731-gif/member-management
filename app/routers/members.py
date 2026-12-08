@@ -191,6 +191,7 @@ async def list_members(
                "registration_type": registration_type,
                "management_number_prefix": mgmt_prefix}
     nonempty = [] if status == "pending" else ["vehicle_number", "name"]
+    pinned_first = status == "active" and category in {"개인", "택배"}
 
     # 이전 버전 호환: desc/asc → default (날짜 정렬은 approval_desc/approval_asc 사용)
     if member_sort in ("desc", "asc", None, ""):
@@ -203,7 +204,7 @@ async def list_members(
             db, models.LicenseHolder, date_field="approval_date", sort_dir=sort_dir,
             page=page, limit=limit,
             search=search, search_fields=SEARCH, filters=filters,
-            nonempty_any=nonempty,
+            nonempty_any=nonempty, pinned_first=pinned_first,
         )
     elif member_sort in ("join_desc", "join_asc"):
         # 가입일자 기준 날짜 정렬
@@ -212,7 +213,7 @@ async def list_members(
             db, models.LicenseHolder, date_field="membership_date", sort_dir=sort_dir,
             page=page, limit=limit,
             search=search, search_fields=SEARCH, filters=filters,
-            nonempty_any=nonempty,
+            nonempty_any=nonempty, pinned_first=pinned_first,
         )
     elif member_sort in ("mgmt_desc", "mgmt_asc"):
         # 관리번호 기준 자연정렬 (연도+번호 숫자 비교, 개인/택배 구분 없이)
@@ -221,14 +222,14 @@ async def list_members(
             db, models.LicenseHolder, sort_dir=sort_dir,
             page=page, limit=limit,
             search=search, search_fields=SEARCH, filters=filters,
-            nonempty_any=nonempty,
+            nonempty_any=nonempty, pinned_first=pinned_first,
         )
     else:
         # 기본: 지역(가나다) + 차량번호(자연정렬)
         items, total = crud.get_region_vehicle_page(
             db, models.LicenseHolder, page=page, limit=limit,
             search=search, search_fields=SEARCH, filters=filters,
-            nonempty_any=nonempty,
+            nonempty_any=nonempty, pinned_first=pinned_first,
         )
 
     pages = max(1, (total + limit - 1) // limit)
