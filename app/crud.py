@@ -138,10 +138,17 @@ def _apply_common_filters(query, model, search, search_fields, filters, nonempty
     return query
 
 
+def _sorted_page_ids(rows, page, limit, pinned_first):
+    if pinned_first:
+        # 정렬된 각 그룹 안에서는 선택한 정렬 순서를 유지한다.
+        rows.sort(key=lambda row: not row[-1])
+    return [row[0] for row in rows[(page - 1) * limit:page * limit]]
+
+
 def get_sorted_page(db: Session, model: Type, *, date_field: str,
                     sort_dir: str = "desc", page: int = 1, limit: int = 50,
                     search=None, search_fields=None, filters=None,
-                    nonempty_any=None) -> Tuple[List, int]:
+                    nonempty_any=None, pinned_first=False) -> Tuple[List, int]:
     """날짜 기반 정렬 + 페이지네이션 (PostgreSQL 최적화).
     ① id + 날짜 + 빈행검사 필드를 경량 쿼리로 가져와 Python 정렬
     ② 해당 50건 IDs만 full 로딩 (raw_data 지연)
@@ -161,6 +168,8 @@ def get_sorted_page(db: Session, model: Type, *, date_field: str,
             nonempty_cols.append(field)
 
     light_q = db.query(*select_cols).filter(model.deleted_at.is_(None))
+    if pinned_first:
+        light_q = light_q.add_columns(model.pinned).order_by(model.id)
     # search/filters만 적용 (nonempty OR 조건 제외)
     light_q = _apply_common_filters(light_q, model, search, search_fields, filters, None)
     all_rows = light_q.all()
@@ -177,7 +186,7 @@ def get_sorted_page(db: Session, model: Type, *, date_field: str,
     all_rows.sort(key=lambda r: parse_date_sort(r[1] or ""), reverse=reverse)
 
     total = len(all_rows)
-    page_ids = [r[0] for r in all_rows[(page - 1) * limit: page * limit]]
+    page_ids = _sorted_page_ids(all_rows, page, limit, pinned_first)
 
     if not page_ids:
         return [], total
@@ -197,7 +206,7 @@ def get_sorted_page(db: Session, model: Type, *, date_field: str,
 
 def get_region_vehicle_page(db: Session, model: Type, *, page: int = 1, limit: int = 50,
                              search=None, search_fields=None, filters=None,
-                             nonempty_any=None) -> Tuple[List, int]:
+                             nonempty_any=None, pinned_first=False) -> Tuple[List, int]:
     """지역(가나다) + 차량번호(자연정렬) 기반 페이지네이션.
     ① id + region + vehicle_number 경량 쿼리 → Python 자연정렬
     ② 50건 IDs full 로딩 (raw_data 지연)"""
@@ -213,6 +222,8 @@ def get_region_vehicle_page(db: Session, model: Type, *, page: int = 1, limit: i
         light_q = db.query(model.id, region_col, vehicle_col).filter(model.deleted_at.is_(None))
     else:
         light_q = db.query(model.id, model.id, model.id).filter(model.deleted_at.is_(None))
+    if pinned_first:
+        light_q = light_q.add_columns(model.pinned).order_by(model.id)
 
     # search/filters 적용 (nonempty OR 없음)
     light_q = _apply_common_filters(light_q, model, search, search_fields, filters, None)
@@ -227,7 +238,7 @@ def get_region_vehicle_page(db: Session, model: Type, *, page: int = 1, limit: i
     all_rows.sort(key=lambda r: (r[1] or 'zzz', nat_key(r[2] or '')))
 
     total = len(all_rows)
-    page_ids = [r[0] for r in all_rows[(page - 1) * limit: page * limit]]
+    page_ids = _sorted_page_ids(all_rows, page, limit, pinned_first)
 
     if not page_ids:
         return [], total
@@ -247,7 +258,7 @@ def get_region_vehicle_page(db: Session, model: Type, *, page: int = 1, limit: i
 def get_sorted_page_mgmt(db: Session, model: Type, *, sort_dir: str = "desc",
                           page: int = 1, limit: int = 50,
                           search=None, search_fields=None, filters=None,
-                          nonempty_any=None, fallback_date_field: str = None
+                          nonempty_any=None, fallback_date_field: str = None, pinned_first=False
                           ) -> Tuple[List, int]:
     """관리번호 기준 자연정렬 (연도+번호 숫자 비교).
     - 연도: 90~99=1990~1999, 00~현재=2000~현재
@@ -267,6 +278,8 @@ def get_sorted_page_mgmt(db: Session, model: Type, *, sort_dir: str = "desc",
             nonempty_cols.append(field)
 
     light_q = db.query(*select_cols).filter(model.deleted_at.is_(None))
+    if pinned_first:
+        light_q = light_q.add_columns(model.pinned).order_by(model.id)
     light_q = _apply_common_filters(light_q, model, search, search_fields, filters, None)
     all_rows = light_q.all()
 
@@ -279,7 +292,7 @@ def get_sorted_page_mgmt(db: Session, model: Type, *, sort_dir: str = "desc",
     all_rows.sort(key=lambda r: mgmt_sort_key(str(r[1] or '')), reverse=reverse)
 
     total = len(all_rows)
-    page_ids = [r[0] for r in all_rows[(page - 1) * limit: page * limit]]
+    page_ids = _sorted_page_ids(all_rows, page, limit, pinned_first)
     if not page_ids:
         return [], total
 
